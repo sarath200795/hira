@@ -1,12 +1,20 @@
-// Vercel Serverless Function — AI fallback for the HIRA Guide ("Sam").
-// The API key stays server-side (set GEMINI_API_KEY in Vercel env, NOT a VITE_*
-// var, so it is never shipped to the browser). The client posts a question + a
-// compact, data-only snapshot of the org's HIRA figures; we ask the LLM to
-// answer briefly using ONLY that data. If no key is configured or the upstream
+// Firebase Cloud Function (v2 HTTPS) — AI fallback for the HIRA Guide ("Sam").
+// The API key stays server-side via defineSecret("GEMINI_API_KEY") so it is
+// never shipped to the browser. The client posts a question + a compact,
+// data-only snapshot of the org's HIRA figures; we ask the LLM to answer
+// briefly using ONLY that data. If no key is configured or the upstream
 // fails, we return a non-200 so the client cleanly falls back to its rules.
 //
 // Default provider: Google Gemini (free tier). To use OpenAI instead, set
 // OPENAI_API_KEY and swap the call in `askOpenAI` below (template provided).
+//
+// Hosting rewrite: POST /api/assistant → this function (see firebase.json).
+// Request/response contract matches src/lib/assistant.js askAI().
+
+const { onRequest } = require('firebase-functions/v2/https')
+const { defineSecret } = require('firebase-functions/params')
+
+const geminiApiKey = defineSecret('GEMINI_API_KEY')
 
 const GEMINI_MODEL = 'gemini-1.5-flash'
 
@@ -70,30 +78,69 @@ async function askGemini(key, question, context) {
 //   return text
 // }
 
-export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    res.status(405).json({ error: 'method_not_allowed' })
-    return
-  }
-  const geminiKey = process.env.GEMINI_API_KEY
-  // const openaiKey = process.env.OPENAI_API_KEY
-  if (!geminiKey /* && !openaiKey */) {
-    res.status(501).json({ error: 'unconfigured' })
-    return
-  }
-
+function readGeminiKey() {
   try {
-    // Vercel parses JSON bodies automatically; guard for string bodies too.
-    const payload = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {})
-    const question = String(payload.question || '').slice(0, 1000).trim()
-    const context = payload.context || {}
-    if (!question) {
-      res.status(400).json({ error: 'no_question' })
+    const fromSecret = geminiApiKey.value()
+    if (fromSecret) return fromSecret
+  } catch {
+    // Secret not bound in this process (local load / missing binding).
+  }
+  return process.env.GEMINI_API_KEY || ''
+}
+
+function parseBody(req) {
+  const raw = req.body
+  if (raw == null || raw === '') return {}
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw || '{}')
+    } catch {
+      return {}
+    }
+  }
+  if (Buffer.isBuffer(raw)) {
+    try {
+      return JSON.parse(raw.toString('utf8') || '{}')
+    } catch {
+      return {}
+    }
+  }
+  if (typeof raw === 'object') return raw
+  return {}
+}
+
+exports.assistant = onRequest(
+  {
+    region: 'us-central1',
+    secrets: [geminiApiKey],
+    cors: false,
+    maxInstances: 10,
+  },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.status(405).json({ error: 'method_not_allowed' })
       return
     }
-    const answer = await askGemini(geminiKey, question, context)
-    res.status(200).json({ answer })
-  } catch (err) {
-    res.status(502).json({ error: 'upstream_failed', detail: String(err?.message || err) })
+
+    const geminiKey = readGeminiKey()
+    // const openaiKey = process.env.OPENAI_API_KEY
+    if (!geminiKey /* && !openaiKey */) {
+      res.status(501).json({ error: 'unconfigured' })
+      return
+    }
+
+    try {
+      const payload = parseBody(req)
+      const question = String(payload.question || '').slice(0, 1000).trim()
+      const context = payload.context || {}
+      if (!question) {
+        res.status(400).json({ error: 'no_question' })
+        return
+      }
+      const answer = await askGemini(geminiKey, question, context)
+      res.status(200).json({ answer })
+    } catch (err) {
+      res.status(502).json({ error: 'upstream_failed', detail: String(err?.message || err) })
+    }
   }
-}
+)
