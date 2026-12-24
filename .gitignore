@@ -15,8 +15,4 @@ yarn-error.log*
 .firebase
 firebase-debug.log*
 firestore-debug.log*
-
-# Vercel
-.vercel
-
-.vercel
+functions/node_modules

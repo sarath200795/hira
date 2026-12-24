@@ -6,12 +6,17 @@ controls with ALARP handling, and track everything through a dashboard, a filter
 repository, and CSV bulk import.
 
 Built with React + Vite + Tailwind (claymorphism design system) and Firebase
-(Auth + Firestore). The look & feel mirrors the companion **Fire Marshal** app.
+(Auth + Firestore + Hosting + Cloud Functions). The look & feel mirrors the companion **Fire Marshal** app.
+
+**Live:** [https://hira.weehs.org](https://hira.weehs.org) (including [`/login`](https://hira.weehs.org/login))  
+**Repo:** [https://github.com/sarath200795/hira](https://github.com/sarath200795/hira)  
+**Firebase project:** `hira-3c898`
 
 ## Quick start
 
 ```bash
 npm install
+npm run functions:install
 cp .env.example .env   # then fill in your Firebase keys
 npm run dev
 ```
@@ -34,6 +39,8 @@ npm run dev
    ```
 
 5. Restart `npm run dev`.
+
+The production project id is `hira-3c898` (see [`.firebaserc`](.firebaserc)).
 
 ### Firestore security rules (starter)
 
@@ -79,48 +86,60 @@ service cloud.firestore {
 
 ## Deploy (Firebase)
 
+Firebase Hosting + Cloud Functions is the sole deploy target. The Vite app is
+served from Hosting; `/api/assistant` is rewritten to the `assistant` Cloud
+Function; every other path falls through to `index.html` so React Router deep
+links such as `/login` work.
+
+Cloud Functions require the Firebase **Blaze** (pay-as-you-go) plan.
+
 First time only — sign in to the Firebase CLI:
 
 ```bash
 npm run firebase:login
 ```
 
+Fill in the `VITE_FIREBASE_*` values in `.env` **before** building. Vite inlines
+them at compile time.
+
 Then:
 
 ```bash
-npm run deploy:rules      # push firestore.rules only
-npm run deploy:hosting    # build + deploy the web app to Firebase Hosting
-npm run deploy            # build + deploy everything (rules + hosting)
+npm run deploy:rules       # push firestore.rules only
+npm run deploy:functions   # install functions deps + deploy Cloud Functions
+npm run deploy:hosting     # build + deploy the web app to Firebase Hosting
+npm run deploy             # install functions deps + build + deploy everything
+                           # (hosting, functions, and firestore rules)
 ```
 
-The default project (`hira-3c898`) is set in `.firebaserc`. Hosting serves the Vite `dist/`
-output with an SPA rewrite (all routes → `index.html`) so React Router deep links work.
+The default project (`hira-3c898`) is set in `.firebaserc`.
 
-## Deploy (Vercel)
+### Custom domain
 
-Live: **https://hira-ruddy.vercel.app** · Repo: **https://github.com/sarath200795/hira**
+1. Firebase Console → **Hosting → Add custom domain** → `hira.weehs.org`.
+2. Complete DNS verification and wait for the SSL certificate.
+3. Firebase Console → **Authentication → Settings → Authorized domains → Add domain** →
+   `hira.weehs.org` (and `hira-3c898.web.app` / `hira-3c898.firebaseapp.com` if you use those).
 
-The `VITE_FIREBASE_*` variables are set in the Vercel project (Production), and `vercel.json`
-adds the SPA rewrite. Manual deploy:
+Without the authorized-domain step, sign-in fails with `auth/unauthorized-domain`.
+Direct navigation to `https://hira.weehs.org/login` is served by the Hosting SPA
+rewrite (`**` → `/index.html`).
+
+### Sam AI secret (`GEMINI_API_KEY`)
+
+The Cloud Function reads `GEMINI_API_KEY` from Secret Manager via
+`defineSecret("GEMINI_API_KEY")`. Set it once (and again whenever you rotate the key):
 
 ```bash
-vercel build --prod --yes
-vercel deploy --prebuilt --prod --yes
+firebase functions:secrets:set GEMINI_API_KEY
 ```
 
-**Auto-deploy on push** — `.github/workflows/deploy.yml` deploys to Vercel on every push to
-`main`. It needs one secret:
+Do **not** prefix the key with `VITE_` and do **not** put it in the frontend `.env`
+used by Vite. After setting or rotating the secret, redeploy functions:
 
 ```bash
-# create a token at https://vercel.com/account/tokens, then:
-gh secret set VERCEL_TOKEN
+npm run deploy:functions
 ```
-
-(Use the GitHub Action **or** Vercel's dashboard Git integration — not both, to avoid double deploys.)
-
-> ⚠️ **Authorize the deploy domain in Firebase** or sign-in fails with `auth/unauthorized-domain`:
-> Firebase Console → **Authentication → Settings → Authorized domains → Add domain** →
-> `hira-ruddy.vercel.app` (and your Firebase Hosting domain if you use it).
 
 ## Guide character (3D, rigged-model ready)
 
@@ -150,15 +169,15 @@ Ask Sam questions in the chat panel. It answers in two tiers:
    acceptable vs non-acceptable, busiest site, recent activity, per-site and
    per-assessment lookups.
 2. **AI fallback** (optional) — for free-form questions the rules don't cover, the
-   chat calls the [`api/assistant.js`](api/assistant.js) serverless function, which
+   chat POSTs to [`/api/assistant`](src/lib/assistant.js), which Firebase Hosting
+   rewrites to the [`assistant`](functions/index.js) Cloud Function. The function
    asks an LLM (Google Gemini by default) using a compact, data-only snapshot of
    your org's figures.
 
-To enable the AI fallback, set a **server-side** `GEMINI_API_KEY` (free key at
-<https://aistudio.google.com/app/apikey>) in **Vercel → Project → Settings →
-Environment Variables** (Production). Do **not** prefix it with `VITE_` — that would
-expose it in the browser. Locally, run `vercel dev` to exercise the `api/` route;
-plain `npm run dev` skips it and the guide uses rules only.
+To enable the AI fallback, set the **server-side** `GEMINI_API_KEY` secret (free key at
+<https://aistudio.google.com/app/apikey>) as described above. Locally, `npm run dev`
+does not run the Cloud Function; the guide uses rules only unless you start the
+Firebase emulators and proxy `/api/assistant`.
 
 > **Privacy:** when the AI fallback is enabled, the user's question plus an
 > aggregate snapshot (the same figures shown in-app — totals, risk counts, site/
